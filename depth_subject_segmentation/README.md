@@ -14,3 +14,7 @@ Methods: Otsu, three-component GMM, seeded watershed, superpixel geodesic propag
 Automatic seed selection is a heuristic (near and optionally focused foreground; far background), not a guarantee of subject identity. Relative monocular depth may not preserve object boundaries; connected objects, thin parts, and holes can be ambiguous. RAG does not yet fit surfaces or automatically rank candidates by restoration quality. Tune and evaluate on held-out scenes before use. No private training images or model weights are included.
 
 Run smoke tests: `python -m unittest discover -s tests`.
+
+## Text-conditioned baseline
+
+For SAM 3 text prompts and optional depth-based candidate reranking, see [README-text.md](README-text.md). Its dependencies are separate from the CPU-only baseline.

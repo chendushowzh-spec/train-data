@@ -17,4 +17,4 @@ Run smoke tests: `python -m unittest discover -s tests`.
 
 ## Text-conditioned baseline
 
-For SAM 3 text prompts and optional depth-based candidate reranking, see [README-text.md](README-text.md). Its dependencies are separate from the CPU-only baseline.
+For SAM 3 text prompts with official ModelScope checkpoint downloading and optional depth-based candidate reranking, see [README-text.md](README-text.md). Its dependencies are separate from the CPU-only baseline.

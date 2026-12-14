@@ -1,52 +1,126 @@
-# Text-guided subject segmentation — SAM 3
+# Text-guided subject segmentation — SAM 3 + ModelScope
 
-Independent experimental baseline for the existing Flux2 Klein LQ + binary mask restoration model. Input: RGB LQ + short text concept; output: aligned binary mask. Optional depth-based candidate reranking. No training or VLM required.
+This is the text-guided branch of the depth-guided subject segmentation project. It uses the **official Meta SAM 3 implementation** for inference and downloads the `sam3.pt` checkpoint from the public ModelScope model repository `facebook/sam3`. Hugging Face is not used for checkpoint downloading.
 
-## Install
+Input: original LQ RGB image + one or more short text concepts. Optional aligned depth map is used only to rank SAM 3's existing candidate masks. Output: original-resolution binary mask for the existing Flux2 Klein LQ + mask restoration pipeline.
 
-Use a separate Python 3.10+ environment and install PyTorch appropriate for your GPU/CUDA version (CPU is also supported, but may be slow). Then run:
+## 1. Environment
+
+SAM 3 is a large model. Follow the current [official SAM 3 installation instructions](https://github.com/facebookresearch/sam3) for the compatible Python, PyTorch, torchvision and CUDA versions. The upstream README currently recommends Python 3.12+, PyTorch 2.7+ and CUDA 12.6+ for its GPU setup. A dedicated Linux/Conda environment is recommended; Windows compatibility is not guaranteed by this experimental project. CPU inference may work but will be slow.
+
+Install a matching PyTorch + torchvision build first. Then, from this directory:
 
 ```bash
 pip install -r requirements-text.txt
-hf auth login
 ```
 
-Request/accept access at https://huggingface.co/facebook/sam3 before the first model download. Do not store tokens in source code. Inference uses local weights, not a hosted inference API. Use --model /path/to/local/sam3 for an existing model directory.
+The requirements install the official SAM 3 source package and ModelScope SDK. The official package includes the BPE vocabulary used by the text encoder.
 
-## CLI
+## 2. Download weights from ModelScope
+
+The default model repository is [facebook/sam3 on ModelScope](https://www.modelscope.cn/models/facebook/sam3). Only `sam3.pt` is downloaded; the large checkpoint is cached locally and is not committed to GitHub.
+
+Download explicitly:
 
 ```bash
-python text_segment.py --image lq.png --text "bracelet" --out outputs/text
-python text_segment.py --image lq.png --text "bracelet" --text "bangle" --depth depth.npy --out outputs/text_depth
-python text_segment.py --image lq.png --text "butterfly" --threshold 0.35 --mask-threshold 0.4 --out outputs/butterfly
-python text_segment.py --image lq.png --text "flower" --select union --out outputs/flowers
+python download_sam3.py
 ```
 
-Run from depth_subject_segmentation/. Use a different/empty output directory for each run. Short English noun phrases are recommended. Repeated --text prompts generate alternative candidates; best mode selects a single candidate. Union mode intentionally restores all matching instances for one concept, not necessarily one photographic subject. Use --index N to select a ranked candidate manually. Do not assume a longer prompt containing "entire" guarantees completeness.
+Choose a cache directory:
 
-Output: mask.png (single-channel 0/255 PNG, original LQ resolution), overlay.png, candidate_NNN.png, overlay_NNN.png and results.json with confidence, bounding box, prompt, rank score and area. If no valid instance survives filtering, results.json is written, exit code is 2, and no final mask is produced.
+```bash
+python download_sam3.py --cache-dir ./weights/modelscope
+```
 
-The optional depth map must be aligned and have the same spatial size. Raw float .npy is preferred. Depth ranking mixes SAM confidence and mean multiscale depth-edge support along mask boundaries. --depth-weight 0 disables its effect. It only ranks existing masks; it does not add missed object regions or claim to refine pixel boundaries. Holes are not filled automatically (important for bracelets). Depth ranking may favor internal depth discontinuities; it is a heuristic, not a validated completeness metric.
+The inference script also downloads the checkpoint automatically on first run. To use an already downloaded checkpoint and skip ModelScope:
 
-## Python API
+```bash
+python text_segment.py --image lq.png --text "bracelet" --checkpoint ./weights/sam3.pt
+```
+
+No Hugging Face login is required by this code path. If ModelScope access/network is unavailable, download the checkpoint through the ModelScope page and pass its local path with `--checkpoint`.
+
+## 3. Inference
+
+Basic text-guided segmentation:
+
+```bash
+python text_segment.py --image lq.png --text "bracelet" --out outputs/bracelet
+```
+
+Text + depth-based candidate ranking:
+
+```bash
+python text_segment.py --image lq.png --text "bracelet" --depth depth.npy --depth-weight 0.25 --out outputs/bracelet_depth
+```
+
+Alternative concept phrases (each prompt produces its own candidate set):
+
+```bash
+python text_segment.py --image lq.png --text "bracelet" --text "bangle" --depth depth.npy --out outputs/bracelet_multi
+```
+
+Use a different empty output directory for each run. Recommended prompts are short English noun phrases (for example `"bracelet"`, `"metal bracelet"`, `"butterfly"`). A longer prompt containing words such as "entire" does not guarantee complete segmentation.
+
+Useful options:
+
+- `--threshold 0.5`: SAM 3 confidence threshold.
+- `--min-area 0.0005 --max-area 0.95`: reject tiny or near-full-image masks.
+- `--select best`: select the highest-ranked candidate.
+- `--index 2`: select candidate number 2 after ranking (zero-based).
+- `--select union`: union all detections for one prompt; this may combine multiple instances and is not necessarily one photographic subject.
+- `--device auto|cpu|cuda|cuda:0`: inference device.
+- `--modelscope-id facebook/sam3`: alternative ModelScope repository ID.
+- `--cache-dir ./weights/modelscope`: ModelScope cache location.
+
+## 4. Outputs
+
+```text
+outputs/bracelet/
+├── mask.png                 # selected single-channel 0/255 mask
+├── overlay.png              # selected mask overlay
+├── candidate_000.png        # ranked candidate masks
+├── overlay_000.png
+└── results.json             # scores, boxes, prompt, area and config
+```
+
+The output mask is aligned to the original LQ image size. Preserve your existing Flux2 Klein mask preprocessing and normalization.
+
+## 5. Depth reranking limitation
+
+The optional depth score measures multi-scale depth-edge support along the candidate boundary:
+
+`rank_score = (1 - depth_weight) * SAM_confidence + depth_weight * depth_edge_score`
+
+It **only ranks masks already produced by SAM 3**. It cannot recover a missing section of a bracelet or repair a boundary. It may also favor internal depth discontinuities. Treat it as an experimental heuristic, tune it on validation data, and compare against text-only results. Holes are not automatically filled, which is useful for ring/bracelet-like objects.
+
+## 6. Python API
 
 ```python
 from PIL import Image
 from text_segment import TextSegmenter, rank_candidates, select_mask
-model = TextSegmenter(device="cuda")
+
+segmenter = TextSegmenter(device="cuda")  # downloads sam3.pt from ModelScope on first run
 image = Image.open("lq.png").convert("RGB")
-candidates = model.predict(image, ["bracelet", "bangle"])
-mask = select_mask(rank_candidates(candidates))
-# mask is H x W bool, or None when no candidate is valid.
-# Keep your existing Flux2 Klein mask preprocessing and normalization.
+candidates = segmenter.predict(image, ["bracelet", "bangle"], threshold=0.5)
+ranked = rank_candidates(candidates)
+mask = select_mask(ranked)  # H x W bool, or None if no valid detection
 ```
 
-## Research comparison
+For offline/local checkpoint inference:
 
-Use the same restoration checkpoint and held-out scenes. Compare text-only (one prompt, no depth), prompt ensemble (alternative phrases), and text + depth reranking. Compare against existing LDF and depth-only methods. Report strong-defocus subject recall, background false-positive rate and restoration quality. Select thresholds on validation, not test. The depth heuristic does not resolve two identical objects with the same text; use candidate selection or a more specific concept.
+```python
+segmenter = TextSegmenter(checkpoint="./weights/sam3.pt", device="cuda")
+```
 
-API reference: https://huggingface.co/docs/transformers/v5.6.2/model_doc/sam3
+## 7. Tests and reproducibility
 
-Lightweight tests (no model download): python -m unittest discover -s tests -p test_text_segment.py
+The ranking and checkpoint-path tests do not download weights or initialize SAM 3:
 
-This is an experimental implementation; end-to-end SAM 3 inference and real-image robustness need validation. No weights, tokens or private image data are committed.
+```bash
+python -m unittest discover -s tests -p "test_text_segment.py"
+```
+
+Record the ModelScope model ID, revision, checkpoint file hash, SAM 3 source commit, prompt text, confidence threshold and depth weight for research experiments. Do not commit model weights, access tokens or private images.
+
+This code has been updated to the official Meta SAM 3 image API and ModelScope checkpoint format. End-to-end model inference still needs to be run in the target environment with the downloaded checkpoint.
